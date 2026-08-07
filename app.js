@@ -650,6 +650,8 @@ wssXiaozhi.on('connection', (ws, req) => {
   // KITT logical activation state.
   let kittState = 'ARMED';
   let kittTriggerBuffer = '';
+  let kittTriggerLastAt = 0;
+  let kittTransitionInProgress = false;
 
   function normalizeKittTriggerText(text) {
     return String(text || '')
@@ -736,7 +738,7 @@ wssXiaozhi.on('connection', (ws, req) => {
     }
   }
 
-  async function startSession() {
+  async function startSession(kittSessionMode = kittState) {
     try {
       // Gather tools from approved and enabled MCP clients
       const toolsMap = new Map();
@@ -771,7 +773,9 @@ wssXiaozhi.on('connection', (ws, req) => {
         }
       }
 
-      const mcpTools = Array.from(toolsMap.values());
+      const mcpTools = kittSessionMode === 'ACTIVE'
+    ? Array.from(toolsMap.values())
+    : [];
       const activeBackend = deviceConfig.llm_backend || LLM_BACKEND;
       
       let config = { ...deviceConfig };
@@ -837,23 +841,29 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('connected', () => {
-          logger.info(`[${sessionId}] Connected to ${activeBackend} API`);
+          logger.info(`[${sessionId}] Connected to ${activeBackend} API [KITT ${kittSessionMode}]`);
           if (ws.readyState === WebSocket.OPEN) {
               const payload = { type: 'listen', state: 'start', session_id: sessionId };
               ws.send(JSON.stringify(payload));
           }
-          
+
           provider = newProvider;
-          
+
+          if (kittSessionMode === 'ACTIVE') {
+              kittTransitionInProgress = false;
+          }
+
           process.nextTick(() => {
-              if (provider && audioBuffer.length > 0) {
-                  audioBuffer.forEach(chunk => provider.sendAudio(chunk));
+              if (provider === newProvider && audioBuffer.length > 0) {
+                  audioBuffer.forEach(chunk => newProvider.sendAudio(chunk));
                   audioBuffer.length = 0;
               }
           });
       });
 
       newProvider.on('audio_output', (audioBuf) => {
+          if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) return;
+
           if (!isSpeaking) {
               isSpeaking = true;
               ws.send(JSON.stringify({ type: 'tts', state: 'start', session_id: sessionId }));
@@ -862,22 +872,69 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('input_transcription', (text) => {
-          ws.send(JSON.stringify({ type: 'stt', session_id: sessionId, text }));
+          if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'stt', session_id: sessionId, text }));
+          }
 
-          if (kittState === 'ARMED') {
+          if (
+              kittSessionMode === 'ARMED' &&
+              kittState === 'ARMED' &&
+              !kittTransitionInProgress
+          ) {
+              const now = Date.now();
+
+              // Non unire parole pronunciate a distanza di tempo.
+              if (now - kittTriggerLastAt > 3000) {
+                  kittTriggerBuffer = '';
+              }
+
+              kittTriggerLastAt = now;
               kittTriggerBuffer = `${kittTriggerBuffer} ${text}`.slice(-200);
 
               const normalized = normalizeKittTriggerText(kittTriggerBuffer);
 
               if (/(^| )hey kitt($| )/.test(normalized)) {
                   logger.info(`[${sessionId}] KITT activation phrase detected: HEY KITT`);
+
+                  kittTransitionInProgress = true;
                   kittState = 'ACTIVE';
                   kittTriggerBuffer = '';
+                  kittTriggerLastAt = 0;
+
+                  // Elimina qualunque residuo prodotto dalla sessione ARMED.
+                  outputTranscriptionBuffer = '';
+                  audioOutputQueue = [];
+                  ttsTextQueue = [];
+                  modelDone = false;
+                  isSpeaking = false;
+
+                  if (audioSendInterval) {
+                      clearInterval(audioSendInterval);
+                      audioSendInterval = null;
+                  }
+
+                  // Da questo istante il microfono viene bufferizzato
+                  // mentre nasce la nuova sessione ACTIVE.
+                  if (provider === newProvider) {
+                      provider = null;
+                  }
+                  audioBuffer.length = 0;
+
+                  // La vecchia sessione viene eliminata insieme al suo contesto.
+                  if (typeof newProvider.close === 'function') {
+                      newProvider.close();
+                  }
+
+                  process.nextTick(() => {
+                      startSession('ACTIVE');
+                  });
               }
           }
       });
 
       newProvider.on('output_transcription', (text) => {
+          if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) return;
+
           outputTranscriptionBuffer += text;
           let match;
           while ((match = outputTranscriptionBuffer.match(/.*?([。！？.!?\n]+)/))) {
@@ -892,6 +949,8 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('turn_complete', () => {
+          if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) return;
+
           if (outputTranscriptionBuffer.length > 0 && deviceConfig.output_transcription) {
               queueTtsText(outputTranscriptionBuffer);
               outputTranscriptionBuffer = '';
@@ -900,6 +959,8 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('interrupted', () => {
+          if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) return;
+
           if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: 'abort', session_id: sessionId, reason: 'interrupted' }));
               if (isSpeaking) {
@@ -913,6 +974,11 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('tool_call', (callId, name, args) => {
+          if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) {
+              logger.warn(`[${sessionId}] Ignoring tool call outside KITT ACTIVE state: ${name}`);
+              return;
+          }
+
           logger.info(`[${sessionId}] Provider requested tool call: ${name}`);
 
           if (name === 'server.get_pending_devices') {
@@ -1031,8 +1097,15 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('error', (err) => {
-          logger.error(`[${sessionId}] Provider error:`, err);
-          ws.send(JSON.stringify({ type: 'error', session_id: sessionId, data: err.message }));
+          logger.error(`[${sessionId}] Provider error [KITT ${kittSessionMode}]:`, err);
+
+          if (
+              kittSessionMode === 'ACTIVE' &&
+              provider === newProvider &&
+              ws.readyState === WebSocket.OPEN
+          ) {
+              ws.send(JSON.stringify({ type: 'error', session_id: sessionId, data: err.message }));
+          }
       });
 
       newProvider.on('close', () => {
@@ -1149,6 +1222,13 @@ wssXiaozhi.on('connection', (ws, req) => {
   ws.on('close', () => {
     logger.info(`[${sessionId}] Client disconnected`);
     mcpClients.delete(ws);
+
+    if (provider && typeof provider.close === 'function') {
+      const currentProvider = provider;
+      provider = null;
+      currentProvider.close();
+    }
+
     decoder.destroy();
     encoder.destroy();
     if (audioSendInterval) clearInterval(audioSendInterval);
