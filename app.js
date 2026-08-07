@@ -653,6 +653,12 @@ wssXiaozhi.on('connection', (ws, req) => {
   let kittTriggerLastAt = 0;
   let kittTransitionInProgress = false;
 
+  let kittCommandBuffer = '';
+  let kittCommandLastAt = 0;
+  let kittLastUserActivityAt = 0;
+  let kittIdleTimer = null;
+  const KITT_IDLE_TIMEOUT_MS = 60000;
+
   function normalizeKittTriggerText(text) {
     return String(text || '')
       .toLowerCase()
@@ -660,6 +666,90 @@ wssXiaozhi.on('connection', (ws, req) => {
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, ' ')
       .trim();
+  }
+
+  function clearKittIdleTimer() {
+    if (kittIdleTimer) {
+      clearTimeout(kittIdleTimer);
+      kittIdleTimer = null;
+    }
+  }
+
+  function scheduleKittIdleTimer() {
+    clearKittIdleTimer();
+
+    if (kittState !== 'ACTIVE' || !kittLastUserActivityAt) return;
+
+    const elapsed = Date.now() - kittLastUserActivityAt;
+    const remaining = Math.max(0, KITT_IDLE_TIMEOUT_MS - elapsed);
+
+    kittIdleTimer = setTimeout(() => {
+      if (kittState !== 'ACTIVE') return;
+
+      const currentElapsed = Date.now() - kittLastUserActivityAt;
+
+      if (currentElapsed < KITT_IDLE_TIMEOUT_MS) {
+        scheduleKittIdleTimer();
+        return;
+      }
+
+      // Non interrompere una risposta già in corso.
+      if (isSpeaking) {
+        kittIdleTimer = setTimeout(scheduleKittIdleTimer, 1000);
+        return;
+      }
+
+      transitionKittToArmed('60 seconds inactivity');
+    }, remaining);
+  }
+
+  function transitionKittToArmed(reason) {
+    if (kittState !== 'ACTIVE' || kittTransitionInProgress) return;
+
+    logger.info(`[${sessionId}] KITT returning to ARMED: ${reason}`);
+
+    kittTransitionInProgress = true;
+    kittState = 'ARMED';
+
+    clearKittIdleTimer();
+
+    kittTriggerBuffer = '';
+    kittTriggerLastAt = 0;
+    kittCommandBuffer = '';
+    kittCommandLastAt = 0;
+    kittLastUserActivityAt = 0;
+
+    outputTranscriptionBuffer = '';
+    audioOutputQueue = [];
+    ttsTextQueue = [];
+    modelDone = false;
+
+    if (isSpeaking && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: 'tts',
+        state: 'stop',
+        session_id: sessionId
+      }));
+    }
+
+    isSpeaking = false;
+
+    if (audioSendInterval) {
+      clearInterval(audioSendInterval);
+      audioSendInterval = null;
+    }
+
+    const oldProvider = provider;
+    provider = null;
+    audioBuffer.length = 0;
+
+    if (oldProvider && typeof oldProvider.close === 'function') {
+      oldProvider.close();
+    }
+
+    process.nextTick(() => {
+      startSession('ARMED');
+    });
   }
 
   let lastTtsTime = 0;
@@ -849,8 +939,13 @@ wssXiaozhi.on('connection', (ws, req) => {
 
           provider = newProvider;
 
-          if (kittSessionMode === 'ACTIVE') {
+          if (kittSessionMode === kittState) {
               kittTransitionInProgress = false;
+          }
+
+          if (kittSessionMode === 'ACTIVE' && kittState === 'ACTIVE') {
+              kittLastUserActivityAt = Date.now();
+              scheduleKittIdleTimer();
           }
 
           process.nextTick(() => {
@@ -877,6 +972,34 @@ wssXiaozhi.on('connection', (ws, req) => {
           }
 
           if (
+              kittSessionMode === 'ACTIVE' &&
+              kittState === 'ACTIVE' &&
+              provider === newProvider &&
+              !kittTransitionInProgress &&
+              String(text || '').trim()
+          ) {
+              const now = Date.now();
+
+              kittLastUserActivityAt = now;
+              scheduleKittIdleTimer();
+
+              if (now - kittCommandLastAt > 3000) {
+                  kittCommandBuffer = '';
+              }
+
+              kittCommandLastAt = now;
+              kittCommandBuffer = `${kittCommandBuffer} ${text}`.slice(-200);
+
+              const normalizedCommand =
+                  normalizeKittTriggerText(kittCommandBuffer);
+
+              if (/(^| )ok passo e chiudo($| )/.test(normalizedCommand)) {
+                  transitionKittToArmed('voice command');
+                  return;
+              }
+          }
+
+          if (
               kittSessionMode === 'ARMED' &&
               kittState === 'ARMED' &&
               !kittTransitionInProgress
@@ -900,6 +1023,10 @@ wssXiaozhi.on('connection', (ws, req) => {
                   kittState = 'ACTIVE';
                   kittTriggerBuffer = '';
                   kittTriggerLastAt = 0;
+                  kittCommandBuffer = '';
+                  kittCommandLastAt = 0;
+                  kittLastUserActivityAt = 0;
+                  clearKittIdleTimer();
 
                   // Elimina qualunque residuo prodotto dalla sessione ARMED.
                   outputTranscriptionBuffer = '';
@@ -1222,6 +1349,7 @@ wssXiaozhi.on('connection', (ws, req) => {
   ws.on('close', () => {
     logger.info(`[${sessionId}] Client disconnected`);
     mcpClients.delete(ws);
+    clearKittIdleTimer();
 
     if (provider && typeof provider.close === 'function') {
       const currentProvider = provider;
