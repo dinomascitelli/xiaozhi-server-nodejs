@@ -982,10 +982,25 @@ If the audio is not a KITT wake call, do nothing.
           if (kittSessionMode === 'ACTIVE' && kittState === 'ACTIVE') {
               kittLastUserActivityAt = Date.now();
               scheduleKittIdleTimer();
+
+              // Ignore anything spoken during the ARMED -> ACTIVE transition.
+              // The local ready cue tells the user exactly when speaking may begin.
+              audioBuffer.length = 0;
+
+              if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({
+                      type: 'kitt_ready',
+                      session_id: sessionId
+                  }));
+              }
           }
 
           process.nextTick(() => {
-              if (provider === newProvider && audioBuffer.length > 0) {
+              if (
+                  kittSessionMode !== 'ACTIVE' &&
+                  provider === newProvider &&
+                  audioBuffer.length > 0
+              ) {
                   audioBuffer.forEach(chunk => newProvider.sendAudio(chunk));
                   audioBuffer.length = 0;
               }
