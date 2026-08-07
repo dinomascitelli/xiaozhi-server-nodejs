@@ -121,7 +121,16 @@ class GeminiProvider extends LLMProvider {
     }
 
     close() {
+        if (!this.session) return;
+
+        const session = this.session;
         this.session = null;
+
+        try {
+            session.close();
+        } catch (e) {
+            console.error(`[Gemini] Error closing session: ${e.message}`);
+        }
     }
 }
 
