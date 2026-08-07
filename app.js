@@ -48,6 +48,7 @@ const INVALID_TEST_TOKEN = process.env.INVALID_TEST_TOKEN || 'invalid_token';
 const RESTART_FILE_PATH = path.join(__dirname, 'tmp', 'restart.txt');
 const DEVICES_FILE_PATH = path.join(__dirname, 'devices.json');
 const MCP_DEVICES_FILE_PATH = path.join(__dirname, 'mcp_devices.json');
+const BUILTIN_MCP_ID = 'parrot-dashboard';
 
 // Configure Winston Logger
 const logger = winston.createLogger({
@@ -132,7 +133,6 @@ function saveMcpDevices() {
   fs.writeFileSync(MCP_DEVICES_FILE_PATH, JSON.stringify(mcpDevices, null, 2));
 }
 
-const BUILTIN_MCP_ID = 'parrot-dashboard';
 const builtinTools = [
   {
     name: "server.get_pending_devices",
