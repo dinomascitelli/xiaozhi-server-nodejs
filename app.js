@@ -646,6 +646,10 @@ wssXiaozhi.on('connection', (ws, req) => {
   const FRAME_DURATION_MS = 60;
   let outputTranscriptionBuffer = '';
   let ttsTextQueue = [];
+
+  // KITT logical activation state.
+  let kittState = 'ARMED';
+  let kittTriggerBuffer = '';
   let lastTtsTime = 0;
   let currentTtsDelay = 0;
 
