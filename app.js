@@ -1011,7 +1011,9 @@ wssXiaozhi.on('connection', (ws, req) => {
 
       newProvider.on('close', () => {
           logger.info(`[${sessionId}] Provider session closed`);
-          provider = null;
+          if (provider === newProvider) {
+              provider = null;
+          }
       });
 
       logger.info(`[${sessionId}] Starting ${activeBackend} session with ${mcpTools.length} tools.`);
