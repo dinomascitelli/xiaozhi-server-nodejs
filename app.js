@@ -863,6 +863,18 @@ wssXiaozhi.on('connection', (ws, req) => {
 
       newProvider.on('input_transcription', (text) => {
           ws.send(JSON.stringify({ type: 'stt', session_id: sessionId, text }));
+
+          if (kittState === 'ARMED') {
+              kittTriggerBuffer = `${kittTriggerBuffer} ${text}`.slice(-200);
+
+              const normalized = normalizeKittTriggerText(kittTriggerBuffer);
+
+              if (/(^| )hey kitt($| )/.test(normalized)) {
+                  logger.info(`[${sessionId}] KITT activation phrase detected: HEY KITT`);
+                  kittState = 'ACTIVE';
+                  kittTriggerBuffer = '';
+              }
+          }
       });
 
       newProvider.on('output_transcription', (text) => {
