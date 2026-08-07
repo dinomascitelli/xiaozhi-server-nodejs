@@ -659,6 +659,40 @@ wssXiaozhi.on('connection', (ws, req) => {
   let kittIdleTimer = null;
   const KITT_IDLE_TIMEOUT_MS = 60000;
 
+  const KITT_ACTIVATE_TOOL = {
+    name: 'kitt_activate',
+    description:
+      'Activate KITT only when the speaker is clearly making a direct wake call that sounds phonetically like "Hey KITT". KITT is pronounced like the English word "kit".',
+    parameters: {
+      type: 'object',
+      properties: {}
+    }
+  };
+
+  const KITT_ARMED_PROMPT = `
+You are only a wake-phrase detector. You are not a conversational assistant.
+
+Listen directly to the user's audio.
+
+Call the function kitt_activate immediately when the speaker is clearly
+making a direct wake call that sounds acoustically or phonetically like:
+
+"HEY KITT"
+
+KITT is pronounced like the English word "kit".
+
+Accept normal Italian or English accent differences, small pronunciation
+variations, and minor phonetic distortions. Judge the actual sound and the
+intent of a direct wake call, not the exact speech-to-text spelling.
+
+Do NOT activate for ordinary conversation, incidental words, sentences that
+merely mention KITT, or unrelated words such as "kit", "kid" or "git" unless
+they are clearly being used as part of a direct "HEY KITT"-like wake call.
+
+Never answer the user. Never speak. Never explain anything.
+If the audio is not a KITT wake call, do nothing.
+`;
+
   function normalizeKittTriggerText(text) {
     return String(text || '')
       .toLowerCase()
@@ -865,11 +899,13 @@ wssXiaozhi.on('connection', (ws, req) => {
 
       const mcpTools = kittSessionMode === 'ACTIVE'
     ? Array.from(toolsMap.values())
-    : [];
+    : [KITT_ACTIVATE_TOOL];
       const activeBackend = deviceConfig.llm_backend || LLM_BACKEND;
       
       let config = { ...deviceConfig };
-      config.prompt = deviceConfig.prompt;
+      config.prompt = kittSessionMode === 'ARMED'
+    ? KITT_ARMED_PROMPT
+    : deviceConfig.prompt;
       config.input_transcription = deviceConfig.input_transcription;
       config.output_transcription = deviceConfig.output_transcription;
 
@@ -1103,6 +1139,56 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('tool_call', (callId, name, args) => {
+          if (
+              name === 'kitt_activate' &&
+              kittSessionMode === 'ARMED' &&
+              kittState === 'ARMED' &&
+              provider === newProvider &&
+              !kittTransitionInProgress
+          ) {
+              logger.info(
+                  `[${sessionId}] KITT acoustic wake detector accepted HEY KITT`
+              );
+
+              kittTransitionInProgress = true;
+              kittState = 'ACTIVE';
+
+              kittTriggerBuffer = '';
+              kittTriggerLastAt = 0;
+              kittCommandBuffer = '';
+              kittCommandLastAt = 0;
+              kittLastUserActivityAt = 0;
+              clearKittIdleTimer();
+
+              outputTranscriptionBuffer = '';
+              audioOutputQueue = [];
+              ttsTextQueue = [];
+              modelDone = false;
+              isSpeaking = false;
+
+              if (audioSendInterval) {
+                  clearInterval(audioSendInterval);
+                  audioSendInterval = null;
+              }
+
+              if (provider === newProvider) {
+                  provider = null;
+              }
+
+              audioBuffer.length = 0;
+
+              // Elimina completamente la sessione ARMED e il suo contesto.
+              if (typeof newProvider.close === 'function') {
+                  newProvider.close();
+              }
+
+              process.nextTick(() => {
+                  startSession('ACTIVE');
+              });
+
+              return;
+          }
+
           if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) {
               logger.warn(`[${sessionId}] Ignoring tool call outside KITT ACTIVE state: ${name}`);
               return;
