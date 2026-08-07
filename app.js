@@ -967,6 +967,8 @@ wssXiaozhi.on('connection', (ws, req) => {
       });
 
       newProvider.on('input_transcription', (text) => {
+          logger.info(`[${sessionId}] KITT STT [${kittSessionMode}/${kittState}]: ${JSON.stringify(text)}`);
+
           if (ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: 'stt', session_id: sessionId, text }));
           }
