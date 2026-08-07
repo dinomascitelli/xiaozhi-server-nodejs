@@ -650,6 +650,16 @@ wssXiaozhi.on('connection', (ws, req) => {
   // KITT logical activation state.
   let kittState = 'ARMED';
   let kittTriggerBuffer = '';
+
+  function normalizeKittTriggerText(text) {
+    return String(text || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
   let lastTtsTime = 0;
   let currentTtsDelay = 0;
 
