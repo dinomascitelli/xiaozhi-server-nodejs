@@ -8,7 +8,7 @@ module.exports = [
             { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash' }
         ],
         voices: [
-            'Aoede', 'Puck', 'Charon', 'Kore', 'Fenrir'
+            'Aoede', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Enceladus'
         ],
         supportsMcp: true,
         envVars: ['GEMINI_API_KEY']
