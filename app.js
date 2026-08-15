@@ -9,6 +9,7 @@ const { GoogleGenAI, Behavior } = require('@google/genai');
 const WebSocket = require('ws');
 const prism = require('prism-media');
 const http = require('http');
+const https = require('https');
 const crypto = require('crypto');
 const winston = require('winston');
 const DailyRotateFile = require('winston-daily-rotate-file');
@@ -30,6 +31,7 @@ const providersConfig = require('./providers/config');
 
 // Configuration
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const TAVILY_API_KEY = process.env.TAVILY_API_KEY;
 const DASHSCOPE_API_KEY = process.env.DASHSCOPE_API_KEY;
 const LLM_BACKEND = process.env.LLM_BACKEND || 'gemini'; // 'gemini' or 'qwen'
 const CLIENT_AUTH_TOKEN = process.env.CLIENT_AUTH_TOKEN || 'default_token';
@@ -265,6 +267,75 @@ function setupMcpClient(ws, clientId, isXiaozhi = false) {
 }
 
 const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+
+function tavilySearch(query) {
+  return new Promise((resolve, reject) => {
+    if (!TAVILY_API_KEY) {
+      reject(new Error("TAVILY_API_KEY is not configured."));
+      return;
+    }
+
+    const payload = JSON.stringify({
+      query,
+      topic: "general",
+      search_depth: "basic",
+      max_results: 5,
+      include_answer: false,
+      include_raw_content: false,
+      include_usage: true
+    });
+
+    const req = https.request({
+      hostname: "api.tavily.com",
+      path: "/search",
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${TAVILY_API_KEY}`,
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload)
+      }
+    }, (res) => {
+      let body = "";
+
+      res.setEncoding("utf8");
+      res.on("data", chunk => {
+        body += chunk;
+      });
+
+      res.on("end", () => {
+        let data;
+
+        try {
+          data = body ? JSON.parse(body) : {};
+        } catch (e) {
+          reject(new Error(`Tavily returned invalid JSON (HTTP ${res.statusCode}).`));
+          return;
+        }
+
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          const message =
+            data?.detail?.error ||
+            data?.detail ||
+            data?.error ||
+            `HTTP ${res.statusCode}`;
+          reject(new Error(`Tavily search failed: ${message}`));
+          return;
+        }
+
+        resolve(data);
+      });
+    });
+
+    req.setTimeout(15000, () => {
+      req.destroy(new Error("Tavily search timed out."));
+    });
+
+    req.on("error", reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
 const app = express();
 
 app.use(bodyParser.json());
@@ -1396,38 +1467,43 @@ If the audio is not a KITT wake call, do nothing.
               }
 
               try {
-                  logger.info(`[${sessionId}] WEB SEARCH: ${query}`);
+                  logger.info(`[${sessionId}] WEB SEARCH Tavily: ${query}`);
 
-                  const searchResponse = await ai.models.generateContent({
-                      model: 'gemini-3.5-flash-lite',
-                      contents: `Cerca sul web informazioni aggiornate per rispondere a questa richiesta: ${query}
-
-Rispondi in italiano, in modo preciso e conciso. Usa le informazioni trovate sul web, indica date concrete quando sono rilevanti e non inventare dati che non trovi.`,
-                      config: {
-                          tools: [{ googleSearch: {} }]
-                      }
-                  });
-
-                  const resultText = searchResponse.text?.trim();
-                  const groundingMetadata = searchResponse.candidates?.[0]?.groundingMetadata;
-                  const searchQueries = groundingMetadata?.webSearchQueries || [];
-                  const groundingChunks = groundingMetadata?.groundingChunks || [];
+                  const searchResponse = await tavilySearch(query);
+                  const results = Array.isArray(searchResponse.results)
+                      ? searchResponse.results
+                      : [];
 
                   logger.info(
-                      `[${sessionId}] WEB SEARCH grounding: queries=${searchQueries.length} sources=${groundingChunks.length}` +
-                      (searchQueries.length ? ` ${JSON.stringify(searchQueries)}` : '')
+                      `[${sessionId}] WEB SEARCH Tavily results=${results.length}` +
+                      (searchResponse.usage ? ` usage=${JSON.stringify(searchResponse.usage)}` : '')
                   );
 
-                  if (!resultText) {
-                      throw new Error("Google Search returned an empty response.");
+                  if (results.length === 0) {
+                      throw new Error("Tavily returned no search results.");
                   }
 
-                  logger.info(`[${sessionId}] WEB SEARCH completed successfully.`);
+                  const resultText = [
+                      `Risultati di ricerca web aggiornati per: ${query}`,
+                      ...results.map((result, index) => {
+                          const title = result.title || "Senza titolo";
+                          const url = result.url || "";
+                          const content = result.content || "";
+                          const published = result.published_date
+                              ? `\nData: ${result.published_date}`
+                              : "";
+
+                          return `[${index + 1}] ${title}${published}\nURL: ${url}\nContenuto: ${content}`;
+                      })
+                  ].join("\n\n");
+
+                  logger.info(`[${sessionId}] WEB SEARCH Tavily completed successfully.`);
+
                   if (provider === newProvider) {
                       newProvider.sendToolResponse(callId, name, resultText);
                   }
               } catch (e) {
-                  logger.error(`[${sessionId}] WEB SEARCH failed: ${e.message}`);
+                  logger.error(`[${sessionId}] WEB SEARCH Tavily failed: ${e.message}`);
                   if (provider === newProvider) {
                       newProvider.sendToolResponse(
                           callId,
