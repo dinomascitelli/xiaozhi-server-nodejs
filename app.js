@@ -1068,6 +1068,7 @@ If the audio is not a KITT wake call, do nothing.
           config.apiKey = GEMINI_API_KEY;
           config.model = deviceConfig.gemini_model || GEMINI_MODEL;
           config.voice = deviceConfig.gemini_voice || GEMINI_VOICE;
+          config.google_search = kittSessionMode === 'ACTIVE';
           newProvider = new GeminiProvider(config);
       } else if (activeBackend === 'qwen' || activeBackend === 'qwen_realtime' || activeBackend === 'qwen_omni') {
           config.apiKey = DASHSCOPE_API_KEY;

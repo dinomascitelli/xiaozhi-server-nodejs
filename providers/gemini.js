@@ -23,9 +23,19 @@ class GeminiProvider extends LLMProvider {
             }
         };
 
+        const sessionTools = [];
+
+        if (this.config.google_search) {
+            sessionTools.push({ googleSearch: {} });
+        }
+
         if (tools && tools.length > 0) {
-            sessionConfig.tools = [{ functionDeclarations: tools }];
+            sessionTools.push({ functionDeclarations: tools });
             sessionConfig.toolConfig = { functionCallingConfig: { mode: "AUTO" } };
+        }
+
+        if (sessionTools.length > 0) {
+            sessionConfig.tools = sessionTools;
         }
 
         if (this.config.input_transcription) sessionConfig.inputAudioTranscription = {};
