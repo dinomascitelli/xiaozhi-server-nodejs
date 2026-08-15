@@ -169,6 +169,21 @@ const builtinTools = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: "server.web_search",
+    description: "Search the public web for current, recent, or time-sensitive information. Use this tool when the user asks about news, weather, current events, recent facts, prices, results, schedules, or information that may have changed.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "A clear and specific web search query based on the user's request."
+        }
+      },
+      required: ["query"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -1308,7 +1323,7 @@ If the audio is not a KITT wake call, do nothing.
           ttsTextQueue = [];
       });
 
-      newProvider.on('tool_call', (callId, name, args) => {
+      newProvider.on('tool_call', async (callId, name, args) => {
           if (
               name === 'kitt_activate' &&
               kittSessionMode === 'ARMED' &&
@@ -1365,6 +1380,65 @@ If the audio is not a KITT wake call, do nothing.
           }
 
           logger.info(`[${sessionId}] Provider requested tool call: ${name}`);
+
+          if (name === 'server.web_search') {
+              const query = typeof args.query === 'string' ? args.query.trim() : '';
+
+              if (!query) {
+                  if (provider) {
+                      provider.sendToolResponse(
+                          callId,
+                          name,
+                          JSON.stringify({ error: "Missing or empty search query." })
+                      );
+                  }
+                  return;
+              }
+
+              try {
+                  logger.info(`[${sessionId}] WEB SEARCH: ${query}`);
+
+                  const searchResponse = await ai.models.generateContent({
+                      model: 'gemini-3.5-flash-lite',
+                      contents: `Cerca sul web informazioni aggiornate per rispondere a questa richiesta: ${query}
+
+Rispondi in italiano, in modo preciso e conciso. Usa le informazioni trovate sul web, indica date concrete quando sono rilevanti e non inventare dati che non trovi.`,
+                      config: {
+                          tools: [{ googleSearch: {} }]
+                      }
+                  });
+
+                  const resultText = searchResponse.text?.trim();
+                  const groundingMetadata = searchResponse.candidates?.[0]?.groundingMetadata;
+                  const searchQueries = groundingMetadata?.webSearchQueries || [];
+                  const groundingChunks = groundingMetadata?.groundingChunks || [];
+
+                  logger.info(
+                      `[${sessionId}] WEB SEARCH grounding: queries=${searchQueries.length} sources=${groundingChunks.length}` +
+                      (searchQueries.length ? ` ${JSON.stringify(searchQueries)}` : '')
+                  );
+
+                  if (!resultText) {
+                      throw new Error("Google Search returned an empty response.");
+                  }
+
+                  logger.info(`[${sessionId}] WEB SEARCH completed successfully.`);
+                  if (provider === newProvider) {
+                      newProvider.sendToolResponse(callId, name, resultText);
+                  }
+              } catch (e) {
+                  logger.error(`[${sessionId}] WEB SEARCH failed: ${e.message}`);
+                  if (provider === newProvider) {
+                      newProvider.sendToolResponse(
+                          callId,
+                          name,
+                          JSON.stringify({ error: `Web search failed: ${e.message}` })
+                      );
+                  }
+              }
+
+              return;
+          }
 
           if (name === 'server.get_pending_devices') {
               const pendingDevices = [];
