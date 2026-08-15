@@ -647,6 +647,7 @@ wssXiaozhi.on('connection', (ws, req) => {
   let audioUnderrunActive = false;
   let audioUnderrunStartedAt = 0;
   let audioUnderrunCount = 0;
+  let lastAudioSendAt = 0;
   let outputTranscriptionBuffer = '';
   let ttsTextQueue = [];
 
@@ -917,8 +918,21 @@ If the audio is not a KITT wake call, do nothing.
             audioUnderrunStartedAt = 0;
           }
 
+          if (lastAudioSendAt > 0) {
+            const sendGap = now - lastAudioSendAt;
+            if (sendGap > 120) {
+              logger.warn(
+                `[${sessionId}] AUDIO SEND GAP ${sendGap} ms ` +
+                `(queue=${audioOutputQueue.length})`
+              );
+            }
+          }
+
           const chunkToSend = audioOutputQueue.shift();
-          if (ws.readyState === WebSocket.OPEN) ws.send(chunkToSend);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(chunkToSend);
+            lastAudioSendAt = now;
+          }
         } else if (isSpeaking && !modelDone) {
           if (!audioUnderrunActive) {
             audioUnderrunActive = true;
@@ -932,6 +946,7 @@ If the audio is not a KITT wake call, do nothing.
         } else if ((modelDone || !isSpeaking) && ttsTextQueue.length === 0) {
           audioUnderrunActive = false;
           audioUnderrunStartedAt = 0;
+          lastAudioSendAt = 0;
 
           if (isSpeaking) {
             isSpeaking = false;
