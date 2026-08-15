@@ -647,7 +647,7 @@ wssXiaozhi.on('connection', (ws, req) => {
   let audioUnderrunActive = false;
   let audioUnderrunStartedAt = 0;
   let audioUnderrunCount = 0;
-  let lastAudioSendAt = 0;
+  let lastAudioTickAt = 0;
 
   // KITT anti-jitter: keep a very small audio reserve on the device.
   // Two extra 60 ms frames + the normal frame = about 180 ms total.
@@ -897,6 +897,12 @@ If the audio is not a KITT wake call, do nothing.
     if (!audioSendInterval) {
       audioSendInterval = setInterval(() => {
         const now = Date.now();
+
+        // Measure the actual scheduler/event-loop delay, independently from
+        // whether audio happened to be available on the previous tick.
+        const audioTickGap =
+          lastAudioTickAt > 0 ? now - lastAudioTickAt : FRAME_DURATION_MS;
+        lastAudioTickAt = now;
         
         if (ttsTextQueue.length > 0 && now - lastTtsTime >= currentTtsDelay) {
           const textToSend = ttsTextQueue.shift();
@@ -927,21 +933,18 @@ If the audio is not a KITT wake call, do nothing.
 
           let framesToSend = 1;
 
-          if (lastAudioSendAt > 0) {
-            const sendGap = now - lastAudioSendAt;
+          if (audioTickGap > 120) {
+            logger.warn(
+              `[${sessionId}] AUDIO TIMER GAP ${audioTickGap} ms ` +
+              `(queue=${audioOutputQueue.length})`
+            );
 
-            if (sendGap > 120) {
-              logger.warn(
-                `[${sessionId}] AUDIO SEND GAP ${sendGap} ms ` +
-                `(queue=${audioOutputQueue.length})`
-              );
-            }
-
-            // If the event loop was late, catch up by sending the frames
-            // that should already have left the server. Cap the burst.
+            // The scheduler really was late. Send a small bounded catch-up
+            // burst based only on missed timer periods, never on natural
+            // pauses in the incoming audio stream.
             const catchupFrames = Math.min(
               AUDIO_MAX_CATCHUP_FRAMES,
-              Math.max(1, Math.round(sendGap / FRAME_DURATION_MS))
+              Math.max(1, Math.floor(audioTickGap / FRAME_DURATION_MS))
             );
             framesToSend = Math.max(framesToSend, catchupFrames);
           }
@@ -969,7 +972,6 @@ If the audio is not a KITT wake call, do nothing.
               const chunkToSend = audioOutputQueue.shift();
               ws.send(chunkToSend);
             }
-            lastAudioSendAt = now;
           }
         } else if (isSpeaking && !modelDone) {
           if (!audioUnderrunActive) {
@@ -984,7 +986,7 @@ If the audio is not a KITT wake call, do nothing.
         } else if ((modelDone || !isSpeaking) && ttsTextQueue.length === 0) {
           audioUnderrunActive = false;
           audioUnderrunStartedAt = 0;
-          lastAudioSendAt = 0;
+          lastAudioTickAt = 0;
           audioPrerollExtraFrames = 0;
 
           if (isSpeaking) {
