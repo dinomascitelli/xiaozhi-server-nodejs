@@ -648,6 +648,13 @@ wssXiaozhi.on('connection', (ws, req) => {
   let audioUnderrunStartedAt = 0;
   let audioUnderrunCount = 0;
   let lastAudioSendAt = 0;
+
+  // KITT anti-jitter: keep a very small audio reserve on the device.
+  // Two extra 60 ms frames + the normal frame = about 180 ms total.
+  const AUDIO_PREROLL_EXTRA_FRAMES = 2;
+  const AUDIO_MAX_CATCHUP_FRAMES = 3;
+  let audioPrerollExtraFrames = 0;
+
   let outputTranscriptionBuffer = '';
   let ttsTextQueue = [];
 
@@ -918,19 +925,50 @@ If the audio is not a KITT wake call, do nothing.
             audioUnderrunStartedAt = 0;
           }
 
+          let framesToSend = 1;
+
           if (lastAudioSendAt > 0) {
             const sendGap = now - lastAudioSendAt;
+
             if (sendGap > 120) {
               logger.warn(
                 `[${sessionId}] AUDIO SEND GAP ${sendGap} ms ` +
                 `(queue=${audioOutputQueue.length})`
               );
             }
+
+            // If the event loop was late, catch up by sending the frames
+            // that should already have left the server. Cap the burst.
+            const catchupFrames = Math.min(
+              AUDIO_MAX_CATCHUP_FRAMES,
+              Math.max(1, Math.round(sendGap / FRAME_DURATION_MS))
+            );
+            framesToSend = Math.max(framesToSend, catchupFrames);
           }
 
-          const chunkToSend = audioOutputQueue.shift();
+          // At the beginning of a response, send two extra frames as soon
+          // as they are available. This creates ~180 ms of reserve on KITT
+          // without deliberately delaying the first audible frame.
+          if (audioPrerollExtraFrames > 0 && audioOutputQueue.length > 1) {
+            const extraFrames = Math.min(
+              audioPrerollExtraFrames,
+              audioOutputQueue.length - 1
+            );
+            framesToSend = Math.max(framesToSend, 1 + extraFrames);
+            audioPrerollExtraFrames -= extraFrames;
+          }
+
+          framesToSend = Math.min(
+            framesToSend,
+            AUDIO_MAX_CATCHUP_FRAMES,
+            audioOutputQueue.length
+          );
+
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(chunkToSend);
+            for (let i = 0; i < framesToSend; i++) {
+              const chunkToSend = audioOutputQueue.shift();
+              ws.send(chunkToSend);
+            }
             lastAudioSendAt = now;
           }
         } else if (isSpeaking && !modelDone) {
@@ -947,6 +985,7 @@ If the audio is not a KITT wake call, do nothing.
           audioUnderrunActive = false;
           audioUnderrunStartedAt = 0;
           lastAudioSendAt = 0;
+          audioPrerollExtraFrames = 0;
 
           if (isSpeaking) {
             isSpeaking = false;
@@ -1125,6 +1164,7 @@ If the audio is not a KITT wake call, do nothing.
 
           if (!isSpeaking) {
               isSpeaking = true;
+              audioPrerollExtraFrames = AUDIO_PREROLL_EXTRA_FRAMES;
               ws.send(JSON.stringify({ type: 'tts', state: 'start', session_id: sessionId }));
           }
           encoder.write(audioBuf);
