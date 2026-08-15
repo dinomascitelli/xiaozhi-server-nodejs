@@ -644,6 +644,9 @@ wssXiaozhi.on('connection', (ws, req) => {
   let audioOutputQueue = [];
   let audioSendInterval = null;
   const FRAME_DURATION_MS = 60;
+  let audioUnderrunActive = false;
+  let audioUnderrunStartedAt = 0;
+  let audioUnderrunCount = 0;
   let outputTranscriptionBuffer = '';
   let ttsTextQueue = [];
 
@@ -904,9 +907,32 @@ If the audio is not a KITT wake call, do nothing.
         }
 
         if (audioOutputQueue.length > 0) {
+          if (audioUnderrunActive) {
+            const underrunDuration = now - audioUnderrunStartedAt;
+            logger.warn(
+              `[${sessionId}] AUDIO UNDERRUN recovered after ${underrunDuration} ms ` +
+              `(count=${audioUnderrunCount}, queue=${audioOutputQueue.length})`
+            );
+            audioUnderrunActive = false;
+            audioUnderrunStartedAt = 0;
+          }
+
           const chunkToSend = audioOutputQueue.shift();
           if (ws.readyState === WebSocket.OPEN) ws.send(chunkToSend);
+        } else if (isSpeaking && !modelDone) {
+          if (!audioUnderrunActive) {
+            audioUnderrunActive = true;
+            audioUnderrunStartedAt = now;
+            audioUnderrunCount++;
+            logger.warn(
+              `[${sessionId}] AUDIO UNDERRUN started ` +
+              `(count=${audioUnderrunCount})`
+            );
+          }
         } else if ((modelDone || !isSpeaking) && ttsTextQueue.length === 0) {
+          audioUnderrunActive = false;
+          audioUnderrunStartedAt = 0;
+
           if (isSpeaking) {
             isSpeaking = false;
             const payload = { type: 'tts', state: 'stop', session_id: sessionId };
