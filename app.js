@@ -658,6 +658,7 @@ wssXiaozhi.on('connection', (ws, req) => {
   let kittLastUserActivityAt = 0;
   let kittIdleTimer = null;
   const KITT_IDLE_TIMEOUT_MS = 60000;
+  let providerRecoveryTimer = null;
 
   const KITT_ACTIVATE_TOOL = {
     name: 'kitt_activate',
@@ -707,6 +708,64 @@ If the audio is not a KITT wake call, do nothing.
       clearTimeout(kittIdleTimer);
       kittIdleTimer = null;
     }
+  }
+
+  function recoverKittProviderToArmed(reason) {
+    logger.warn(
+      `[${sessionId}] ${reason}. Recovering KITT to ARMED automatically.`
+    );
+
+    provider = null;
+
+    clearKittIdleTimer();
+    kittState = 'ARMED';
+    kittTransitionInProgress = true;
+
+    kittTriggerBuffer = '';
+    kittTriggerLastAt = 0;
+    kittCommandBuffer = '';
+    kittCommandLastAt = 0;
+    kittLastUserActivityAt = 0;
+
+    outputTranscriptionBuffer = '';
+    modelDone = false;
+    audioOutputQueue = [];
+    ttsTextQueue = [];
+
+    if (isSpeaking && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: 'tts',
+        state: 'stop',
+        session_id: sessionId
+      }));
+    }
+
+    isSpeaking = false;
+
+    if (audioSendInterval) {
+      clearInterval(audioSendInterval);
+      audioSendInterval = null;
+    }
+
+    audioBuffer.length = 0;
+
+    if (providerRecoveryTimer) {
+      clearTimeout(providerRecoveryTimer);
+    }
+
+    providerRecoveryTimer = setTimeout(() => {
+      providerRecoveryTimer = null;
+
+      if (ws.readyState !== WebSocket.OPEN || provider) {
+        return;
+      }
+
+      logger.info(
+        `[${sessionId}] Restarting Gemini session automatically [KITT ARMED]`
+      );
+
+      startSession('ARMED');
+    }, 1000);
   }
 
   function scheduleKittIdleTimer() {
@@ -910,6 +969,7 @@ If the audio is not a KITT wake call, do nothing.
       config.output_transcription = deviceConfig.output_transcription;
 
       let newProvider;
+      let newProviderConnected = false;
       const providerConfigDef = providersConfig.find(p => p.id === activeBackend);
       const isConfigured = providerConfigDef && (!providerConfigDef.envVars || providerConfigDef.envVars.every(envVar => !!process.env[envVar]));
 
@@ -967,6 +1027,18 @@ If the audio is not a KITT wake call, do nothing.
       });
 
       newProvider.on('connected', () => {
+          newProviderConnected = true;
+
+          if (kittSessionMode !== kittState) {
+              logger.info(
+                  `[${sessionId}] Ignoring stale provider connection [KITT ${kittSessionMode}/${kittState}]`
+              );
+              if (typeof newProvider.close === 'function') {
+                  newProvider.close();
+              }
+              return;
+          }
+
           logger.info(`[${sessionId}] Connected to ${activeBackend} API [KITT ${kittSessionMode}]`);
           if (ws.readyState === WebSocket.OPEN) {
               const payload = { type: 'listen', state: 'start', session_id: sessionId };
@@ -1329,20 +1401,44 @@ If the audio is not a KITT wake call, do nothing.
       newProvider.on('error', (err) => {
           logger.error(`[${sessionId}] Provider error [KITT ${kittSessionMode}]:`, err);
 
+          const currentConnectedProvider = provider === newProvider;
+          const currentConnectingProvider =
+              !newProviderConnected &&
+              provider === null &&
+              kittSessionMode === kittState &&
+              ws.readyState === WebSocket.OPEN;
+
+          if (!currentConnectedProvider && !currentConnectingProvider) {
+              return;
+          }
+
           if (
               kittSessionMode === 'ACTIVE' &&
-              provider === newProvider &&
               ws.readyState === WebSocket.OPEN
           ) {
-              ws.send(JSON.stringify({ type: 'error', session_id: sessionId, data: err.message }));
+              ws.send(JSON.stringify({
+                  type: 'error',
+                  session_id: sessionId,
+                  data: err.message
+              }));
+          }
+
+          recoverKittProviderToArmed('Provider error');
+
+          if (typeof newProvider.close === 'function') {
+              newProvider.close();
           }
       });
 
       newProvider.on('close', () => {
           logger.info(`[${sessionId}] Provider session closed`);
-          if (provider === newProvider) {
-              provider = null;
+
+          // An intentional or obsolete provider is already detached.
+          if (provider !== newProvider) {
+              return;
           }
+
+          recoverKittProviderToArmed('Unexpected provider close');
       });
 
       logger.info(`[${sessionId}] Starting ${activeBackend} session with ${mcpTools.length} tools.`);
