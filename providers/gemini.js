@@ -18,6 +18,13 @@ class GeminiProvider extends LLMProvider {
                     }
                 }
             },
+            realtimeInputConfig: {
+                automaticActivityDetection: {
+                    disabled: false,
+                    startOfSpeechSensitivity: 'START_SENSITIVITY_LOW'
+                },
+                activityHandling: 'START_OF_ACTIVITY_INTERRUPTS'
+            },
             systemInstruction: {
                 parts: [{ text: this.config.prompt }]
             }
