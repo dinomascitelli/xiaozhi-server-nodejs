@@ -967,7 +967,7 @@ wssXiaozhi.on('connection', (ws, req) => {
   let kittCommandLastAt = 0;
   let kittLastUserActivityAt = 0;
   let kittIdleTimer = null;
-  const KITT_IDLE_TIMEOUT_MS = 60000;
+  const KITT_IDLE_TIMEOUT_MS = 15000;
   let providerRecoveryTimer = null;
 
   const KITT_ACTIVATE_TOOL = {
