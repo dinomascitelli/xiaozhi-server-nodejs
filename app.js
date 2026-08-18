@@ -1456,6 +1456,17 @@ ${memoryBlock}`
               kittTransitionInProgress = false;
           }
 
+          if (
+              kittSessionMode === 'ARMED' &&
+              kittState === 'ARMED' &&
+              ws.readyState === WebSocket.OPEN
+          ) {
+              ws.send(JSON.stringify({
+                  type: 'kitt_armed',
+                  session_id: sessionId
+              }));
+          }
+
           if (kittSessionMode === 'ACTIVE' && kittState === 'ACTIVE') {
               kittLastUserActivityAt = Date.now();
               scheduleKittIdleTimer();
