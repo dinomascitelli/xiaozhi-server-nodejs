@@ -948,9 +948,9 @@ wssXiaozhi.on('connection', (ws, req) => {
   let audioUnderrunCount = 0;
   let lastAudioTickAt = 0;
 
-  // KITT anti-jitter: keep a very small audio reserve on the device.
-  // Two extra 60 ms frames + the normal frame = about 180 ms total.
-  const AUDIO_PREROLL_EXTRA_FRAMES = 2;
+  // KITT anti-jitter: keep enough audio reserve on the device to absorb server scheduler gaps.
+  // Nine extra 60 ms frames + the normal frame = about 600 ms total.
+  const AUDIO_PREROLL_EXTRA_FRAMES = 9;
   const AUDIO_MAX_CATCHUP_FRAMES = 3;
   let audioPrerollExtraFrames = 0;
 
