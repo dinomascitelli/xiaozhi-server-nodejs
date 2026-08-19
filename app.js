@@ -967,7 +967,7 @@ wssXiaozhi.on('connection', (ws, req) => {
   let kittCommandLastAt = 0;
   let kittLastUserActivityAt = 0;
   let kittIdleTimer = null;
-  const KITT_IDLE_TIMEOUT_MS = 15000;
+  const KITT_IDLE_TIMEOUT_MS = 30000;
   let providerRecoveryTimer = null;
 
   const KITT_ACTIVATE_TOOL = {
@@ -1293,6 +1293,15 @@ If the audio is not a KITT wake call, do nothing.
             const payload = { type: 'tts', state: 'stop', session_id: sessionId };
             logger.debug(`[${sessionId}] Sending to Xiaozhi: ${JSON.stringify(payload)}`);
             if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+
+            if (
+              kittSessionMode === 'ACTIVE' &&
+              kittState === 'ACTIVE' &&
+              !kittTransitionInProgress
+            ) {
+              kittLastUserActivityAt = Date.now();
+              scheduleKittIdleTimer();
+            }
           }
           clearInterval(audioSendInterval);
           audioSendInterval = null;
@@ -1499,6 +1508,8 @@ ${memoryBlock}`
           if (kittSessionMode !== 'ACTIVE' || provider !== newProvider) return;
 
           if (!isSpeaking) {
+              clearKittIdleTimer();
+              kittLastUserActivityAt = 0;
               isSpeaking = true;
               audioPrerollExtraFrames = AUDIO_PREROLL_EXTRA_FRAMES;
               ws.send(JSON.stringify({ type: 'tts', state: 'start', session_id: sessionId }));
